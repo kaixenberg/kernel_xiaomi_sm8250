@@ -286,24 +286,16 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 		return -EINVAL;
 	}
 
-	if (!is_bms_available(chip)) {
-		of_node_put(batt_node);
+	if (!is_bms_available(chip))
 		return -ENODEV;
-	}
 
-	rc = power_supply_get_property(chip->bms_psy,
+	power_supply_get_property(chip->bms_psy,
 			POWER_SUPPLY_PROP_RESISTANCE_ID, &prop);
-	if (rc < 0) {
-		of_node_put(batt_node);
-		return rc;
-	}
 	batt_id_ohms = prop.intval;
 
 	/* bms_psy has not yet read the batt_id */
-	if (batt_id_ohms < 0) {
-		of_node_put(batt_node);
+	if (batt_id_ohms < 0)
 		return -EBUSY;
-	}
 
 	profile_node = of_batterydata_get_best_profile(batt_node,
 					batt_id_ohms / 1000, NULL);

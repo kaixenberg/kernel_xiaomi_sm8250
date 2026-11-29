@@ -1113,7 +1113,7 @@ static int bq2597x_get_adc_data(struct bq2597x *bq, int channel,  int *result)
 		*result = t;
 
 		if (bq->chip_vendor == SC8551) {
-			*result = (int)((s64)t * sc8551_adc_lsb[channel]);
+			*result = (int)div_s64((s64)t * sc8551_adc_lsb[channel], BQ2597X_ADC_SCALE);
 		}
 	}
 

@@ -83,8 +83,8 @@ if [ -n "${PODMAN_IMAGE:-}" ] && [ -z "${NIDHI_IN_CONTAINER:-}" ]; then
         -e NIDHI_IN_CONTAINER=1 -e DEVICE -e KERNEL_NAME -e DISABLE -e VARIANT="$VARIANT" \
         -e OUT="$OUT" -e CLANG_DIR -e JOBS="$JOBS" -e CCACHE_DIR -e CCACHE_MAXSIZE \
         -e GITHUB_REF_NAME="$BRANCH" \
-        -e KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-$(id -un)}" \
-        -e KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-podman}" \
+        -e KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-kaixenberg}" \
+        -e KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-nidhi-local}" \
         -w "$SRC" "$PODMAN_IMAGE" "$SRC/build.sh" "${args[@]}"
 fi
 
@@ -103,8 +103,8 @@ MAKE_ARGS=(
     CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
     CC="$CC" HOSTCC=gcc HOSTCXX=g++ LD=ld.lld AS=llvm-as AR=llvm-ar NM=llvm-nm
     OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1
-    KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-$(id -un)}"
-    KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-$(uname -n)}"
+    KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-kaixenberg}"
+    KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-nidhi-local}"
 )
 
 # --- Configure -------------------------------------------------------------

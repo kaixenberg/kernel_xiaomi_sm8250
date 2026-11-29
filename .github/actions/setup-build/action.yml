@@ -52,6 +52,6 @@ runs:
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
           echo "CCACHE_MAXSIZE=2G"
           echo "CCACHE_COMPILERCHECK=string:lilium-clang-20250912"
-          echo "KBUILD_BUILD_USER=github"
-          echo "KBUILD_BUILD_HOST=actions"
+          echo "KBUILD_BUILD_USER=kaixenberg"
+          echo "KBUILD_BUILD_HOST=nidhi-ci"
         } >> "$GITHUB_ENV"

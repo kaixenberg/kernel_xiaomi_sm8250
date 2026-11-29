@@ -13,6 +13,14 @@
 #include "sde_connector.h"
 #include "sde_encoder.h"
 #include <linux/backlight.h>
+#ifdef CONFIG_MACH_XIAOMI
+#include <linux/dcache.h>
+#include <linux/fs.h>
+#include <linux/mm.h>
+#include <linux/pid.h>
+#include <linux/pid_namespace.h>
+#include <linux/sched.h>
+#endif
 #include <linux/string.h>
 #include "dsi_drm.h"
 #include "dsi_defs.h"
@@ -75,6 +83,151 @@ static const struct drm_prop_enum_list e_frame_trigger_mode[] = {
 	{FRAME_DONE_WAIT_POSTED_START, "posted_start"},
 };
 
+#ifdef CONFIG_MACH_XIAOMI
+static bool sde_panel_is_sw_dc(struct dsi_panel *panel)
+{
+	return panel->bl_config.type == DSI_BACKLIGHT_DCS &&
+	       panel->mi_cfg.dc_type != 0;
+}
+
+static bool sde_panel_is_half_max_df(struct dsi_panel *panel)
+{
+	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
+	struct dsi_backlight_config *bl_cfg = &panel->bl_config;
+
+	return bl_cfg->type == DSI_BACKLIGHT_DCS &&
+	       !mi_cfg->dc_type &&
+	       !mi_cfg->local_hbm_enabled &&
+	       bl_cfg->bl_max_level > 2047 &&
+	       bl_cfg->brightness_max_level > 2047;
+}
+
+static u32 sde_compute_clone_brightness(struct dsi_panel *panel,
+					u32 brightness)
+{
+	u32 max_clone = panel->mi_cfg.max_brightness_clone;
+	u32 max_bright = panel->bl_config.brightness_max_level;
+	bool half_max = sde_panel_is_half_max_df(panel);
+	bool half_scale = half_max ||
+			  (sde_panel_is_sw_dc(panel) &&
+			   max_bright > 2047 && max_clone <= max_bright);
+	u32 scale_max = half_scale ? (max_bright / 2) : max_bright;
+	u32 sdr_clone_max = (half_max && max_clone > max_bright) ?
+			    max_bright : max_clone;
+	u32 clone_val;
+
+	if (!brightness)
+		return 0;
+
+	if (panel->bl_config.type != DSI_BACKLIGHT_DCS)
+		return brightness;
+
+	if (brightness > scale_max) {
+		if (half_max && max_clone > max_bright &&
+		    max_bright > scale_max) {
+			u32 hbm_span = max_bright - scale_max;
+			u32 hbm_off = min_t(u32, brightness - scale_max,
+					    hbm_span);
+
+			return max_bright + (u32)DIV_ROUND_CLOSEST(
+				(u64)hbm_off * (max_clone - max_bright),
+				hbm_span);
+		}
+		return max_clone ? : brightness;
+	}
+
+	if (sdr_clone_max && scale_max) {
+		clone_val = (u32)DIV_ROUND_CLOSEST(
+			(u64)brightness * sdr_clone_max, scale_max);
+		return clone_val ? : 1;
+	}
+
+	return brightness;
+}
+
+static bool sde_is_displayfeature_alive(struct sde_connector *c_conn)
+{
+	pid_t tgid = READ_ONCE(c_conn->df_tgid);
+	u64 start_time = READ_ONCE(c_conn->df_start_time);
+	struct task_struct *task;
+	bool alive = false;
+
+	if (!tgid)
+		return false;
+
+	rcu_read_lock();
+	task = pid_task(find_pid_ns(tgid, &init_pid_ns), PIDTYPE_PID);
+	if (task && !(task->flags & PF_EXITING) &&
+	    task->exit_state == 0 &&
+	    task->start_time == start_time)
+		alive = true;
+	rcu_read_unlock();
+
+	return alive;
+}
+
+static bool sde_is_displayfeature_writer(struct sde_connector *c_conn)
+{
+	struct task_struct *leader;
+	struct file *exe_file;
+	struct name_snapshot name;
+	pid_t tgid;
+	u64 start_time;
+	bool match = false;
+
+	if (current->flags & PF_KTHREAD)
+		return false;
+
+	leader = current->group_leader;
+	tgid = task_tgid_nr(current);
+	start_time = leader->start_time;
+
+	if (tgid && tgid == READ_ONCE(c_conn->df_tgid) &&
+	    start_time == READ_ONCE(c_conn->df_start_time))
+		return true;
+
+	if (tgid && tgid == READ_ONCE(c_conn->non_df_tgid) &&
+	    start_time == READ_ONCE(c_conn->non_df_start_time))
+		return false;
+
+	if (!strcmp(current->comm, "displayeffect")) {
+		match = true;
+	} else {
+		/*
+		 * HidlServiceManagement strips the package prefix from the
+		 * process comm ("vendor.xiaomi.h" -> "displayfeature@") after
+		 * registerAsService(), and DisplayEffect::timerCallback() runs
+		 * on detached threads inheriting that comm. Match the
+		 * executable basename directly once per process lifetime
+		 * instead of gating on a truncated comm prefix.
+		 */
+		exe_file = get_task_exe_file(leader);
+		if (exe_file) {
+			take_dentry_name_snapshot(&name,
+						  exe_file->f_path.dentry);
+			if (strstr((const char *)name.name, "displayfeature"))
+				match = true;
+			release_dentry_name_snapshot(&name);
+			fput(exe_file);
+		}
+	}
+
+	if (match) {
+		if (tgid) {
+			WRITE_ONCE(c_conn->df_start_time, start_time);
+			WRITE_ONCE(c_conn->df_tgid, tgid);
+		}
+		return true;
+	}
+
+	if (tgid) {
+		WRITE_ONCE(c_conn->non_df_start_time, start_time);
+		WRITE_ONCE(c_conn->non_df_tgid, tgid);
+	}
+	return false;
+}
+#endif
+
 static int sde_backlight_device_update_status(struct backlight_device *bd)
 {
 	int brightness;
@@ -83,6 +236,12 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 	int bl_lvl;
 	struct drm_event event;
 	int rc = 0;
+#ifdef CONFIG_MACH_XIAOMI
+	bool blanked;
+	bool is_df = false;
+	bool half_max = false;
+	bool clone_changed = false;
+#endif
 
 	brightness = bd->props.brightness;
 
@@ -105,6 +264,83 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 		brightness = (brightness <= bd->thermal_brightness_clone_limit) ? brightness : bd->thermal_brightness_clone_limit;
 		bd->props.brightness = brightness;
 	}
+#ifdef CONFIG_MACH_XIAOMI
+	blanked = (bd->props.power != FB_BLANK_UNBLANK) ||
+		  (bd->props.state & (BL_CORE_FBBLANK | BL_CORE_SUSPENDED));
+	half_max = sde_panel_is_half_max_df(display->panel);
+	is_df = sde_is_displayfeature_writer(c_conn);
+	if (!is_df) {
+		u32 max_bright = display->panel->bl_config.brightness_max_level;
+		u32 prev_canonical = c_conn->canonical_brightness;
+		u32 clone_val;
+
+		if (brightness > max_bright)
+			brightness = max_bright;
+
+		c_conn->canonical_brightness = brightness;
+
+		if (blanked)
+			brightness = 0;
+
+		clone_val = sde_compute_clone_brightness(display->panel,
+							 brightness);
+
+		if (bd->thermal_brightness_clone_limit) {
+			clone_val = min_t(u32, clone_val,
+					  (u32)bd->thermal_brightness_clone_limit);
+		}
+
+		if (bd->props.brightness_clone != clone_val) {
+			bd->props.brightness_clone = clone_val;
+			if (clone_val != 0)
+				bd->props.brightness_clone_backup = clone_val;
+			clone_changed = true;
+			sysfs_notify(&bd->dev.kobj, NULL,
+				     "brightness_clone");
+		}
+
+		if (c_conn->df_active && !sde_is_displayfeature_alive(c_conn))
+			c_conn->df_active = false;
+
+		/*
+		 * While DisplayFeature actively drives this panel/tier, avoid
+		 * writing AOSP's intermediate DBV right before DF wakes from
+		 * brightness_clone and writes its compensated DBV + PCC.
+		 */
+		if (c_conn->df_active && brightness && c_conn->allow_bl_update &&
+		    (clone_changed ||
+		     c_conn->mi_dimlayer_state.current_backlight > 0)) {
+			u32 sdr_max = max_bright / 2;
+			u32 cur_bl = c_conn->mi_dimlayer_state.current_backlight;
+			bool df_controls_tier =
+				sde_panel_is_sw_dc(display->panel) ||
+				(half_max && brightness <= sdr_max &&
+				 prev_canonical <= sdr_max &&
+				 (!cur_bl || cur_bl <= sdr_max));
+
+			if (df_controls_tier)
+				return 0;
+		}
+	} else {
+		u32 sdr_max = display->panel->bl_config.brightness_max_level / 2;
+
+		bd->props.brightness = c_conn->canonical_brightness;
+		bd->props.state |= BL_CORE_SILENT_UPDATE;
+		if (blanked || !c_conn->canonical_brightness)
+			return 0;
+
+		/*
+		 * Only DCS software-DC panels (dc_type != 0) and half-max manual
+		 * panels (while within the SDR range) delegate physical DBV
+		 * writes to DisplayFeature; ignore stale/HBM write-backs.
+		 */
+		if (!sde_panel_is_sw_dc(display->panel) &&
+		    (!half_max || c_conn->canonical_brightness > sdr_max))
+			return 0;
+
+		c_conn->df_active = true;
+	}
+#else
 	if ((bd->props.power != FB_BLANK_UNBLANK) ||
 			(bd->props.state & BL_CORE_FBBLANK) ||
 			(bd->props.state & BL_CORE_SUSPENDED))
@@ -112,46 +348,36 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 
 	if (brightness > display->panel->bl_config.brightness_max_level)
 		brightness = display->panel->bl_config.brightness_max_level;
-
-#ifdef CONFIG_MACH_XIAOMI
-	if (display->panel->mi_cfg.dc_type) {
-		u32 max_clone = display->panel->mi_cfg.max_brightness_clone;
-		u32 max_bright = display->panel->bl_config.brightness_max_level;
-
-		if (strcmp(current->comm, "displayeffect") != 0) {
-			u32 clone_val;
-			c_conn->canonical_brightness = brightness;
-
-			if (max_clone && max_bright) {
-				clone_val = (u32)DIV_ROUND_CLOSEST(
-					(u64)brightness * max_clone,
-					max_bright);
-			} else {
-				clone_val = brightness;
-			}
-
-			if (bd->thermal_brightness_clone_limit) {
-				clone_val = min_t(
-					u32, clone_val,
-					(u32)bd->thermal_brightness_clone_limit);
-			}
-
-			if (bd->props.brightness_clone != clone_val) {
-				bd->props.brightness_clone = clone_val;
-				if (clone_val != 0) {
-					bd->props.brightness_clone_backup =
-						clone_val;
-				}
-				sysfs_notify(&bd->dev.kobj, NULL,
-					     "brightness_clone");
-			}
-			bd->props.brightness = brightness;
-		} else {
-			bd->props.brightness = c_conn->canonical_brightness;
-		}
-	}
 #endif
 
+#ifdef CONFIG_MACH_XIAOMI
+	if (is_df) {
+		int bl_min = display->panel->bl_config.bl_min_level ? : 1;
+		int bl_max = display->panel->bl_config.bl_max_level;
+
+		/*
+		 * DisplayFeature writes hardware DBV directly; bypass
+		 * brightness_max_level -> bl_max_level scaling and guard zero
+		 * bottom-step write-backs so panel/DC state stays active.
+		 */
+		bl_lvl = clamp_t(int, brightness, bl_min, bl_max);
+	} else if (brightness && c_conn->df_active && c_conn->unset_bl_level &&
+		   !clone_changed) {
+		bl_lvl = c_conn->unset_bl_level;
+	} else if (brightness && sde_panel_is_sw_dc(display->panel) &&
+		   display->panel->bl_config.brightness_max_level >
+		   display->panel->bl_config.bl_max_level) {
+		int bl_min = display->panel->bl_config.bl_min_level ? : 1;
+		int bl_max = display->panel->bl_config.bl_max_level;
+
+		/*
+		 * On software-DC panels where brightness_max_level is 4095 for
+		 * AOSP's 50/50 SDR/HBM split while physical bl_max_level is
+		 * 2047, SDR brightness 1..2047 maps 1:1 to physical DBV.
+		 */
+		bl_lvl = clamp_t(int, brightness, bl_min, bl_max);
+	} else
+#endif
 	if (brightness) {
 		int bl_min = display->panel->bl_config.bl_min_level ? : 1;
 		int bl_range = display->panel->bl_config.bl_max_level - bl_min;
@@ -221,25 +447,13 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 	props.max_brightness = bl_config->brightness_max_level;
 	props.brightness = bl_config->brightness_init_level;
 #ifdef CONFIG_MACH_XIAOMI
-	if (display->panel->mi_cfg.dc_type) {
-		u32 max_clone = display->panel->mi_cfg.max_brightness_clone;
-		u32 max_bright = bl_config->brightness_max_level;
-		u32 init_clone;
-
-		if (max_clone && max_bright) {
-			init_clone = (u32)DIV_ROUND_CLOSEST(
-				(u64)bl_config->brightness_init_level *
-					max_clone,
-				max_bright);
-		} else {
-			init_clone = bl_config->brightness_init_level;
-		}
+	{
+		u32 init_clone = sde_compute_clone_brightness(
+			display->panel, bl_config->brightness_init_level);
 
 		props.brightness_clone = init_clone;
-		props.brightness_clone_backup = init_clone ?: 307;
+		props.brightness_clone_backup = init_clone ? : 307;
 		c_conn->canonical_brightness = bl_config->brightness_init_level;
-	} else {
-		props.brightness_clone_backup = 307;
 	}
 #else
 	props.brightness_clone_backup = 307;
@@ -384,7 +598,11 @@ static int _sde_connector_get_default_dither_cfg_v1(
 
 	memcpy(&dither_cfg->matrix, dither_matrix,
 			sizeof(u32) * DITHER_MATRIX_SZ);
-	dither_cfg->temporal_en = 0;
+	/*
+	 * Vary the pattern each frame so the eye averages in-between levels
+	 * under the DC dimming layer.
+	 */
+	dither_cfg->temporal_en = 1;
 	return 0;
 }
 
@@ -920,8 +1138,12 @@ struct sde_connector_dyn_hdr_metadata *sde_connector_get_dyn_hdr_meta(
 
 void sde_crtc_fod_ui_ready(struct dsi_display *display, int type, int value)
 {
-	if (!display)
+	u32 old_ready;
+
+	if (!display || !display->panel)
 		return;
+
+	old_ready = display->panel->mi_cfg.fod_ui_ready;
 
 	if (type == 1) /* HBM */
 	{
@@ -953,8 +1175,10 @@ void sde_crtc_fod_ui_ready(struct dsi_display *display, int type, int value)
 
 	}
 
-	SDE_INFO("fod_ui_ready notify=%d", display->panel->mi_cfg.fod_ui_ready);
-	sysfs_notify(&display->drm_conn->kdev->kobj, NULL, "fod_ui_ready");
+	if (old_ready != display->panel->mi_cfg.fod_ui_ready) {
+		SDE_INFO("fod_ui_ready notify=%d", display->panel->mi_cfg.fod_ui_ready);
+		sysfs_notify(&display->drm_conn->kdev->kobj, NULL, "fod_ui_ready");
+	}
 }
 
 static int mi_sde_connector_gir_fence(struct drm_connector *connector)
@@ -1019,7 +1243,6 @@ static int _sde_connector_mi_dimlayer_hbm_fence(struct drm_connector *connector)
 	bool crc_off_after_delay_of_hbm_on = false;
 	struct dsi_panel_mi_cfg *mi_cfg;
 	bool anim;
-	static bool last_anim = false;
 
 	if (!connector) {
 		SDE_ERROR("invalid argument\n");
@@ -1191,15 +1414,18 @@ static int _sde_connector_mi_dimlayer_hbm_fence(struct drm_connector *connector)
 		}
 	}
 
-	anim = c_conn->mi_dimlayer_state.mi_dimlayer_type & MI_LAYER_FOD_ANIM;
-	if (last_anim != anim) {
-		if (anim) {
-			mi_cfg->fod_anim_layer_enabled = true;
-		} else {
-			mi_cfg->fod_anim_layer_enabled = false;
+	anim = !!(c_conn->mi_dimlayer_state.mi_dimlayer_type & MI_LAYER_FOD_ANIM);
+	if (mi_cfg->fod_anim_layer_enabled != anim) {
+		mi_cfg->fod_anim_layer_enabled = anim;
+		if (mi_cfg->local_hbm_enabled) {
+			if (anim) {
+				mi_cfg->pending_lhbm_state = 1;
+				mi_disp_set_fod_queue_work(1, false);
+			} else {
+				mi_disp_set_fod_queue_work(0, false);
+			}
 		}
 	}
-	last_anim = anim;
 
 	return rc;
 }
@@ -2444,270 +2670,6 @@ static const struct file_operations conn_cmd_tx_fops = {
 	.write =	_sde_debugfs_conn_cmd_tx_write,
 };
 
-static void _sde_connector_report_panel_dead(struct sde_connector *conn, bool skip_pre_kickoff);
-static int _sde_debugfs_conn_esd_test_open(struct inode *inode, struct file *file)
-{
-	/* non-seekable */
-	file->private_data = inode->i_private;
-	return nonseekable_open(inode, file);
-}
-
-
-static ssize_t _sde_debugfs_conn_esd_test_write(struct file *file,
-			const char __user *p, size_t count, loff_t *ppos)
-{
-	struct drm_connector *connector = file->private_data;
-	struct sde_connector *c_conn = to_sde_connector(connector);
-	struct dsi_display *display = c_conn->display;
-	struct drm_event event;
-	int power_mode;
-	char *input;
-	int rc = 0;
-	const char *sde_power_mode_str[] = {
-		[SDE_MODE_DPMS_ON] = "SDE_MODE_DPMS_ON",
-		[SDE_MODE_DPMS_LP1] = "SDE_MODE_DPMS_LP1",
-		[SDE_MODE_DPMS_LP2] = "SDE_MODE_DPMS_LP2",
-		[SDE_MODE_DPMS_STANDBY] = "SDE_MODE_DPMS_STANDBY",
-		[SDE_MODE_DPMS_SUSPEND] = "SDE_MODE_DPMS_SUSPEND",
-		[SDE_MODE_DPMS_OFF] = "SDE_MODE_DPMS_OFF",
-	};
-
-	if (!display || !display->panel) {
-		SDE_ERROR("invalid display/panel\n");
-		return -EINVAL;
-	}
-
-	input = kmalloc(count + 1, GFP_KERNEL);
-	if (!input)
-		return -ENOMEM;
-
-	if (copy_from_user(input, p, count)) {
-		SDE_ERROR("copy from user failed\n");
-		rc = -EFAULT;
-		goto end;
-	}
-	input[count] = '\0';
-	DSI_INFO("[esd-test]intput esd test: %s\n", input);
-
-	if (!strncmp(input, "1", 1) || !strncmp(input, "on", 2) ||
-		!strncmp(input, "true", 4)) {
-		DSI_INFO("[esd-test]panel esd irq trigging \n");
-	} else {
-		goto end;
-	}
-	if (c_conn->connector_type == DRM_MODE_CONNECTOR_DSI) {
-		if (dsi_panel_initialized(display->panel)) {
-			if (atomic_read(&(display->panel->esd_recovery_pending))) {
-				SDE_ERROR("[esd-test]ESD recovery already pending\n");
-				rc = count;
-				goto end;
-			}
-			power_mode = display->panel->power_mode;
-			DSI_INFO("[esd-test]power_mode = %s\n", sde_power_mode_str[power_mode]);
-			if (power_mode == SDE_MODE_DPMS_ON ||
-				power_mode == SDE_MODE_DPMS_LP1) {
-				atomic_set(&display->panel->esd_recovery_pending, 1);
-				_sde_connector_report_panel_dead(c_conn, false);
-			} else {
-				if (!c_conn->panel_dead) {
-					atomic_set(&display->panel->esd_recovery_pending, 1);
-					c_conn->panel_dead = true;
-					event.type = DRM_EVENT_PANEL_DEAD;
-					event.length = sizeof(bool);
-					msm_mode_object_event_notify(&c_conn->base.base,
-						c_conn->base.dev, &event, (u8 *)&c_conn->panel_dead);
-					SDE_EVT32(SDE_EVTLOG_ERROR);
-					SDE_ERROR("[esd-test]esd irq check failed report PANEL_DEAD"
-						" conn_id: %d enc_id: %d\n",
-						c_conn->base.base.id, c_conn->encoder->base.id);
-				}
-			}
-			rc = count;
-		}
-	}
-
-end:
-	kfree(input);
-	return rc;
-}
-
-
-static const struct file_operations conn_esd_test_fops = {
-	.open  = _sde_debugfs_conn_esd_test_open,
-	.write = _sde_debugfs_conn_esd_test_write,
-};
-
-static int _sde_debugfs_conn_cmd_rx_open(struct inode *inode, struct file *file)
-{
-	/* non-seekable */
-	file->private_data = inode->i_private;
-	return nonseekable_open(inode, file);
-}
-
-static ssize_t _sde_debugfs_conn_cmd_rx_read(struct file *file,
-		char __user *buf, size_t count, loff_t *ppos)
-{
-	struct drm_connector *connector = file->private_data;
-	struct sde_connector *c_conn = NULL;
-	char *strs = NULL;
-	char *strs_temp = NULL;
-	int blen = 0, i = 0, n = 0, left_size = 0;
-
-	if (*ppos)
-		return 0;
-
-	if (!connector) {
-		SDE_ERROR("invalid argument, conn is NULL\n");
-		return -EINVAL;
-	}
-
-	c_conn = to_sde_connector(connector);
-	if (c_conn->rx_len <= 0 || c_conn->rx_len > MAX_CMD_RECEIVE_SIZE) {
-		SDE_ERROR("no valid data from panel\n");
-		return -EINVAL;
-	}
-
-	/*
-	 * Rx data was stored as HEX value in rx buffer,
-	 * convert 1 HEX value to strings for display, need 5 bytes.
-	 * for example: HEX value 0xFF, converted to strings, should be '0',
-	 * 'x','F','F' and 1 space.
-	 */
-	left_size = c_conn->rx_len * 5 + 1;
-	strs = kzalloc(left_size, GFP_KERNEL);
-	if (!strs)
-		return -ENOMEM;
-	strs_temp = strs;
-
-	mutex_lock(&c_conn->lock);
-	for (i = 0; i < c_conn->rx_len; i++) {
-		n = scnprintf(strs_temp, left_size, "0x%.2x ",
-			     c_conn->cmd_rx_buf[i]);
-		strs_temp += n;
-		left_size -= n;
-	}
-	mutex_unlock(&c_conn->lock);
-
-	blen = strlen(strs);
-	if (blen <= 0) {
-		SDE_ERROR("snprintf failed, blen %d\n", blen);
-		blen = -EFAULT;
-		goto err;
-	}
-
-	if (copy_to_user(buf, strs, blen)) {
-		SDE_ERROR("copy to user buffer failed\n");
-		blen = -EFAULT;
-		goto err;
-	}
-
-	*ppos += blen;
-
-err:
-	kfree(strs);
-	return blen;
-}
-
-
-static ssize_t _sde_debugfs_conn_cmd_rx_write(struct file *file,
-			const char __user *p, size_t count, loff_t *ppos)
-{
-	struct drm_connector *connector = file->private_data;
-	struct sde_connector *c_conn = NULL;
-	char *input, *token, *input_copy, *input_dup = NULL;
-	const char *delim = " ";
-	unsigned char buffer[MAX_CMD_PAYLOAD_SIZE] = {0};
-	int rc = 0, strtoint = 0;
-	u32 buf_size = 0;
-
-	if (*ppos || !connector) {
-		SDE_ERROR("invalid argument(s), conn %d\n", connector != NULL);
-		return -EINVAL;
-	}
-
-	c_conn = to_sde_connector(connector);
-	if (!c_conn->ops.cmd_receive) {
-		SDE_ERROR("no cmd receive support for connector name %s\n",
-				c_conn->name);
-		return -EINVAL;
-	}
-
-	memset(c_conn->cmd_rx_buf, 0x0, MAX_CMD_RECEIVE_SIZE);
-	c_conn->rx_len = 0;
-
-	input = kzalloc(count + 1, GFP_KERNEL);
-	if (!input)
-		return -ENOMEM;
-
-	if (copy_from_user(input, p, count)) {
-		SDE_ERROR("copy from user failed\n");
-		rc  = -EFAULT;
-		goto end;
-	}
-	input[count] = '\0';
-
-	SDE_INFO("Command requested for rx from panel: %s\n", input);
-
-	input_copy = kstrdup(input, GFP_KERNEL);
-	if (!input_copy) {
-		rc = -ENOMEM;
-		goto end;
-	}
-
-	input_dup = input_copy;
-	token = strsep(&input_copy, delim);
-	while (token) {
-		rc = kstrtoint(token, 0, &strtoint);
-		if (rc) {
-			SDE_ERROR("input buffer conversion failed\n");
-			goto end1;
-		}
-
-		buffer[buf_size++] = (strtoint & 0xff);
-		if (buf_size >= MAX_CMD_PAYLOAD_SIZE) {
-			SDE_ERROR("buffer size = %d exceeding the limit %d\n",
-					buf_size, MAX_CMD_PAYLOAD_SIZE);
-			rc = -EFAULT;
-			goto end1;
-		}
-		token = strsep(&input_copy, delim);
-	}
-
-	if (!buffer[0] || buffer[0] > MAX_CMD_RECEIVE_SIZE) {
-		SDE_ERROR("invalid rx length\n");
-		rc = -EFAULT;
-		goto end1;
-	}
-
-	SDE_DEBUG("command packet size in bytes: %u, rx len: %u\n",
-			buf_size, buffer[0]);
-	if (!buf_size) {
-		rc = -EFAULT;
-		goto end1;
-	}
-
-	mutex_lock(&c_conn->lock);
-	c_conn->rx_len = c_conn->ops.cmd_receive(c_conn->display, buffer + 1,
-			buf_size - 1, c_conn->cmd_rx_buf, buffer[0]);
-	mutex_unlock(&c_conn->lock);
-
-	if (c_conn->rx_len <= 0)
-		rc = -EINVAL;
-	else
-		rc = count;
-end1:
-	kfree(input_dup);
-end:
-	kfree(input);
-	return rc;
-}
-
-static const struct file_operations conn_cmd_rx_fops = {
-	.open =         _sde_debugfs_conn_cmd_rx_open,
-	.read =         _sde_debugfs_conn_cmd_rx_read,
-	.write =        _sde_debugfs_conn_cmd_rx_write,
-};
-
 /**
  * sde_connector_init_debugfs - initialize connector debugfs
  * @connector: Pointer to drm connector
@@ -3784,9 +3746,6 @@ static uint32_t brightness_to_alpha(struct dsi_panel_mi_cfg *mi_cfg, uint32_t br
 	int i;
 	int level = mi_cfg->brightnes_alpha_lut_item_count;
 
-	if (!mi_cfg->brightness_alpha_lut)
-		return 0;
-
 	if (brightness == 0x0)
 		return mi_cfg->brightness_alpha_lut[0].alpha;
 
@@ -3794,9 +3753,6 @@ static uint32_t brightness_to_alpha(struct dsi_panel_mi_cfg *mi_cfg, uint32_t br
 		if (mi_cfg->brightness_alpha_lut[i].brightness >= brightness)
 			break;
 	}
-
-	if (i == 0)
-		return mi_cfg->brightness_alpha_lut[i].alpha;
 
 	if (i == level)
 		return mi_cfg->brightness_alpha_lut[i - 1].alpha;
@@ -3853,6 +3809,13 @@ void sde_connector_mi_get_current_backlight(struct drm_connector *connector, uin
 		return;
 	}
 
+#ifdef CONFIG_MACH_XIAOMI
+	if (c_conn->df_active) {
+		*brightness = c_conn->canonical_brightness;
+		return;
+	}
+#endif
+
 	*brightness = c_conn->mi_dimlayer_state.current_backlight;
 }
 
@@ -3861,4 +3824,20 @@ void sde_connector_mi_update_dimlayer_state(struct drm_connector *connector,
 {
 	struct sde_connector *c_conn = to_sde_connector(connector);
 	c_conn->mi_dimlayer_state.mi_dimlayer_type = mi_dimlayer_type;
+}
+
+bool sde_connector_mi_is_local_hbm(struct drm_connector *connector)
+{
+	struct sde_connector *c_conn;
+	struct dsi_display *display;
+
+	if (!connector || connector->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return false;
+
+	c_conn = to_sde_connector(connector);
+	display = (struct dsi_display *)c_conn->display;
+	if (!display || !display->panel)
+		return false;
+
+	return display->panel->mi_cfg.local_hbm_enabled;
 }

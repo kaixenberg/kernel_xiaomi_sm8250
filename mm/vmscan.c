@@ -57,7 +57,6 @@
 
 #include <linux/swapops.h>
 #include <linux/balloon_compaction.h>
-#include <linux/sched/signal.h>
 
 #include "internal.h"
 
@@ -700,9 +699,6 @@ static unsigned long shrink_slab(gfp_t gfp_mask, int nid,
 {
 	unsigned long ret, freed = 0;
 	struct shrinker *shrinker;
-
-	if (task_is_critical())
-		return 0;
 
 	/*
 	 * The root memcg might be allocated even though memcg is disabled
@@ -2686,7 +2682,7 @@ static void shrink_node_memcg(struct pglist_data *pgdat, struct mem_cgroup *memc
 			}
 		}
 
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 
 		if (nr_reclaimed < nr_to_reclaim || scan_adjusted)
 			continue;
@@ -3349,9 +3345,6 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
 
 	/* If no zone was usable by the allocation flags then do not throttle */
 	if (!pgdat)
-		goto out;
-
-	if (task_is_critical())
 		goto out;
 
 	/* Account for the throttling */

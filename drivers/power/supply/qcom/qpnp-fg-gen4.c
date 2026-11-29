@@ -21,7 +21,6 @@
 #include "fg-core.h"
 #include "fg-reg.h"
 #include "fg-alg.h"
-#include "battery.h"
 /* add for get hw country */
 #include <soc/qcom/socinfo.h>
 
@@ -627,7 +626,7 @@ static struct fg_sram_param pm8150b_v2_sram_params[] = {
 
 /* All get functions below */
 
-static const struct bias_config id_table[3] = {
+struct bias_config id_table[3] = {
 	{0x65, 0x66, 400},
 	{0x6D, 0x6E, 100},
 	{0x75, 0x76, 30},
@@ -1040,6 +1039,9 @@ static int fg_gen4_get_prop_capacity(struct fg_dev *fg, int *val)
 		return 0;
 	}
 
+	if (fg->empty_restart_fg && (msoc == 0))
+		msoc = EMPTY_REPORT_SOC;
+
 	if (chip->soc_scale_mode) {
 		mutex_lock(&chip->soc_scale_lock);
 		*val = chip->soc_scale_msoc;
@@ -1053,10 +1055,6 @@ static int fg_gen4_get_prop_capacity(struct fg_dev *fg, int *val)
 		else
 			*val = msoc;
 	}
-
-	/* Keep empty-SOC recovery visible until the gauge has recalculated. */
-	if (fg->empty_restart_fg && *val == EMPTY_SOC)
-		*val = EMPTY_REPORT_SOC;
 
 	return 0;
 }
@@ -1665,8 +1663,6 @@ static int fg_gen4_adjust_ki_coeff_full_soc(struct fg_gen4_chip *chip,
 	} else if (fg->charge_status == POWER_SUPPLY_STATUS_CHARGING) {
 		ki_coeff_full_soc_norm = chip->dt.ki_coeff_full_soc_dischg[0];
 		ki_coeff_full_soc_low = chip->dt.ki_coeff_full_soc_dischg[1];
-	} else {
-		return 0;
 	}
 
 	if (chip->ki_coeff_full_soc[0] == ki_coeff_full_soc_norm &&
@@ -2095,7 +2091,7 @@ static int fg_gen4_get_batt_profile_dt_props(struct fg_gen4_chip *chip,
 }
 
 #ifdef CONFIG_BATT_VERIFY_BY_DS28E16
-static int retry_batt_profile;
+int retry_batt_profile;
 #define BATT_PROFILE_RETRY_COUNT_MAX 5
 #endif
 static int fg_gen4_get_batt_profile(struct fg_dev *fg)
@@ -2122,22 +2118,20 @@ static int fg_gen4_get_batt_profile(struct fg_dev *fg)
 		/* if cmdline battery profile vendor is passed to fg driver, use cmdline result */
 		if (is_batt_vendor_gyb && !fg->profile_already_find) {
 			pr_err("is_batt_vendor_gyb is %d\n", is_batt_vendor_gyb);
+			fg->profile_already_find = true;
 			profile_node = of_batterydata_get_best_profile(batt_node,
-					fg->batt_id_ohms / 1000,
-					chip->dt.k11a_batt_profile ?
-					"K11A_GY_4520mah" : "j2gybm4n_4780mah");
+					fg->batt_id_ohms / 1000, "j2gybm4n_4780mah");
 		} else if (is_batt_vendor_nvt && !fg->profile_already_find) {
 			pr_err("is_batt_vendor_nvt is %d\n", is_batt_vendor_nvt);
+			fg->profile_already_find = true;
 			profile_node = of_batterydata_get_best_profile(batt_node,
 					fg->batt_id_ohms / 1000, "j2nvtbm4n_4780mah");
 		} else {
 			pr_err("cmdline of batt profile is not defined, read page0 to reload file\n");
 		}
 		// the battery is xiaomi's batt; FC code, custom id
-		if (chip->ds_romid[0] == 0x9F &&
-		    (chip->ds_romid[5] & 0xF0) == 0xF0 &&
-		    chip->ds_romid[6] == 4 && !fg->profile_already_find &&
-		    IS_ERR_OR_NULL(profile_node)) {
+		if ((chip->ds_romid[0] == 0x9F) && ((chip->ds_romid[5] & 0xF0) == 0xF0)
+				&& (chip->ds_romid[6] == 04) && !fg->profile_already_find) {
 			if ((chip->ds_page0[0] == 'C') || (chip->ds_page0[0] == 'V')) {
 				if (chip->dt.k11a_batt_profile) {
 					profile_node = of_batterydata_get_best_profile(batt_node,
@@ -2183,14 +2177,14 @@ static int fg_gen4_get_batt_profile(struct fg_dev *fg)
 				profile_node = of_batterydata_get_best_profile(batt_node,
 						fg->batt_id_ohms / 1000, "j2gybm4n_4780mah");
 			} else {
-				if (chip->dt.k11a_batt_profile) {
-					pr_warn("verifty battery fail. use default profile k11a_fmt_4520mah\n");
-					profile_node = of_batterydata_get_best_profile(batt_node,
-						fg->batt_id_ohms / 1000, "K11A_FMT_4520mah");
-				} else if (chip->dt.j3s_batt_profile) {
+				if (chip->dt.j3s_batt_profile) {
 					pr_warn("verifty battery fail. use default profile j3ssun_5000mah\n");
 					profile_node = of_batterydata_get_best_profile(batt_node,
 						fg->batt_id_ohms / 1000, "j3ssun_5000mah");
+				} else if (chip->dt.k11a_batt_profile) {
+					pr_warn("verifty battery fail. use default profile k11a_fmt_4520mah\n");
+					profile_node = of_batterydata_get_best_profile(batt_node,
+						fg->batt_id_ohms / 1000, "K11A_FMT_4520mah");
 				} else {
 					pr_warn("verifty battery fail. use default profile j11sun_4700mah\n");
 					profile_node = of_batterydata_get_best_profile(batt_node,
@@ -3197,9 +3191,8 @@ static int fg_gen4_charge_full_update(struct fg_dev *fg)
 		msoc, bsoc, fg->health, fg->charge_status,
 		fg->charge_full);
 	if (fg->charge_done && !fg->charge_full) {
-		if (msoc >= 99 &&
-		    fg->health != POWER_SUPPLY_HEALTH_WARM &&
-		    fg->health != POWER_SUPPLY_HEALTH_OVERHEAT) {
+		if (msoc >= 99 && (fg->health != POWER_SUPPLY_HEALTH_WARM ||
+					fg->health != POWER_SUPPLY_HEALTH_OVERHEAT)) {
 			fg_dbg(fg, FG_STATUS, "Setting charge_full to true\n");
 			fg->charge_full = true;
 		} else {
@@ -3471,8 +3464,8 @@ static int fg_gen4_esr_fast_calib_config(struct fg_gen4_chip *chip, bool en)
 	if (en) {
 		/* Set ESR fast calibration timer to 50 seconds as default */
 		esr_fast_cal_ms = 50000;
-		if (chip->dt.esr_timer_chg_fast[TIMER_MAX] > 0 &&
-		    chip->dt.delta_esr_disable_count > 0)
+		if (chip->dt.esr_timer_chg_fast > 0 &&
+			chip->dt.delta_esr_disable_count > 0)
 			esr_fast_cal_ms = 3 * chip->dt.delta_esr_disable_count *
 				chip->dt.esr_timer_chg_fast[TIMER_MAX] * 1000;
 
@@ -4198,8 +4191,8 @@ static void esr_calib_work(struct work_struct *work)
 	struct fg_gen4_chip *chip = container_of(work, struct fg_gen4_chip,
 				    esr_calib_work);
 	struct fg_dev *fg = &chip->fg;
-	int rc, fg_esr_meas_diff, esr_delta, esr_meas_diff, esr_filtered;
-	s16 esr_raw, esr_char_raw;
+	int rc, fg_esr_meas_diff;
+	s16 esr_raw, esr_char_raw, esr_delta, esr_meas_diff, esr_filtered;
 	u8 buf[2];
 
 	mutex_lock(&chip->esr_calib_lock);
@@ -4258,7 +4251,7 @@ static void esr_calib_work(struct work_struct *work)
 		pr_err("Error in reading ESR_DELTA_DISCHG, rc=%d\n", rc);
 		goto out;
 	}
-	esr_delta = (s16)(buf[1] << 8 | buf[0]);
+	esr_delta = buf[1] << 8 | buf[0];
 	fg_dbg(fg, FG_STATUS, "esr_raw: 0x%x esr_char_raw: 0x%x esr_meas_diff: 0x%x esr_delta: 0x%x\n",
 		esr_raw, esr_char_raw, esr_meas_diff, esr_delta);
 
@@ -4359,7 +4352,7 @@ static int calculate_average_current(struct fg_gen4_chip *chip)
 	}
 
 unchanged:
-	pr_debug("current_now_ma=%d averaged_iavg_ma=%d\n",
+	pr_info("current_now_ma=%d averaged_iavg_ma=%d\n",
 				fg->param.batt_ma, fg->param.batt_ma_avg);
 	return fg->param.batt_ma_avg;
 }
@@ -4500,7 +4493,7 @@ static void pl_enable_work(struct work_struct *work)
 
 static int battery_authentic_period_ms = 1000;
 #define BATTERY_AUTHENTIC_COUNT_MAX 5
-static int retry_battery_authentic_result;
+int retry_battery_authentic_result;
 static void battery_authentic_work(struct work_struct *work)
 {
 	int rc;
@@ -4514,7 +4507,7 @@ static void battery_authentic_work(struct work_struct *work)
 
 	rc = power_supply_get_property(fg->fg_psy,
 					POWER_SUPPLY_PROP_AUTHENTIC, &pval);
-	if (rc < 0 || pval.intval != 1) {
+	if (pval.intval != true) {
 		retry_battery_authentic_result++;
 		if (retry_battery_authentic_result < BATTERY_AUTHENTIC_COUNT_MAX) {
 			pr_err("battery authentic work begin to restart.\n");
@@ -4537,7 +4530,7 @@ static void battery_authentic_work(struct work_struct *work)
 }
 
 static int ds_romid_period_ms = 1000;
-static int retry_ds_romid;
+int retry_ds_romid;
 #define DS_ROMID_COUNT_MAX 5
 static void ds_romid_work(struct work_struct *work)
 {
@@ -4574,7 +4567,7 @@ static void ds_romid_work(struct work_struct *work)
 
 static int ds_status_period_ms = 1000;
 #define DS_STATUS_COUNT_MAX 5
-static int retry_ds_status;
+int retry_ds_status;
 static void ds_status_work(struct work_struct *work)
 {
 	int rc;
@@ -4610,7 +4603,7 @@ static void ds_status_work(struct work_struct *work)
 
 static int ds_page0_period_ms = 1000;
 #define DS_PAGE0_COUNT_MAX 5
-static int retry_ds_page0;
+int retry_ds_page0;
 static void ds_page0_work(struct work_struct *work)
 {
 	int rc;
@@ -5190,8 +5183,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 #endif
 	case POWER_SUPPLY_PROP_CAPACITY:
 		rc = fg_gen4_get_prop_capacity(fg, &pval->intval);
-		if (rc < 0)
-			return rc;
 		//Using smooth battery capacity.
 		if (fg->param.batt_soc >= 0 && !chip->rapid_soc_dec_en && !chip->soc_scale_mode)
 			pval->intval = fg->param.batt_soc;
@@ -5209,8 +5200,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 				else
 					shutdown_voltage = SHUTDOWN_DELAY_VOL;
 				rc = fg_get_battery_voltage(fg, &vbatt_uv);
-				if (rc < 0)
-					return rc;
 				if (vbatt_uv/1000 > shutdown_voltage
 					&& fg->charge_status != POWER_SUPPLY_STATUS_CHARGING) {
 					fg->shutdown_delay = true;
@@ -6773,14 +6762,14 @@ static int fg_gen4_parse_child_nodes_dt(struct fg_gen4_chip *chip)
 		if (rc < 0) {
 			dev_err(fg->dev, "reg not specified in node %s, rc=%d\n",
 				child->full_name, rc);
-			return rc;
+			goto out;
 		}
 
 		rc = fg_read(fg, base + PERPH_SUBTYPE_REG, &subtype, 1);
 		if (rc < 0) {
 			dev_err(fg->dev, "Couldn't read subtype for base %d, rc=%d\n",
 				base, rc);
-			return rc;
+			goto out;
 		}
 
 		switch (subtype) {
@@ -6799,11 +6788,16 @@ static int fg_gen4_parse_child_nodes_dt(struct fg_gen4_chip *chip)
 		default:
 			dev_err(fg->dev, "Invalid peripheral subtype 0x%x\n",
 				subtype);
-			return -ENXIO;
+			rc = -ENXIO;
+			goto out;
 		}
 	}
 
 	return 0;
+
+out:
+	of_node_put(child);
+	return rc;
 }
 
 #define DEFAULT_CUTOFF_VOLT_MV		3100
@@ -7042,6 +7036,7 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 #define DETAL_SOC 1
 //#define FFC_SYS_TERMI_CURRENT -1280000
 static int scale_count;
+extern bool off_charge_flag;
 
 #define SMOOTH_VOLT_LEN         4
 
@@ -7070,7 +7065,7 @@ static void fg_battery_soc_smooth_tracking(struct fg_gen4_chip *chip)
 	struct timespec last_change_time = fg->param.last_soc_change_time;
 
 	calculate_delta_time(&last_change_time, &time_since_last_change_sec);
-	pr_debug("entry:smooth_batt_soc%d\n", fg->param.smooth_batt_soc);
+	pr_info("entry:smooth_batt_soc%d\n", fg->param.smooth_batt_soc);
 
 	/* calculate average ibat */
 	calculate_average_current(chip);
@@ -7214,7 +7209,7 @@ static void fg_battery_soc_smooth_tracking(struct fg_gen4_chip *chip)
 			power_supply_changed(fg->batt_psy);
 	}
 
-	pr_debug("soc:%d, last_soc:%d, raw_soc:%d, soc_changed:%d, batt_ma:%d, smooth_low_batt_soc:%d, smooth_soc: %d\n",
+	pr_info("soc:%d, last_soc:%d, raw_soc:%d, soc_changed:%d, batt_ma:%d, smooth_low_batt_soc:%d, smooth_soc: %d\n",
 				fg->param.batt_soc, last_batt_soc,
 				fg->param.batt_raw_soc, soc_changed, fg->param.batt_ma, fg->param.smooth_low_batt_soc, fg->param.smooth_batt_soc);
 }
@@ -7323,7 +7318,7 @@ static void soc_monitor_work(struct work_struct *work)
 	if (fg->soc_reporting_ready)
 		fg_battery_soc_smooth_tracking(chip);
 
-	pr_debug("soc:%d, raw_soc:%d, c:%d, s:%d\n",
+	pr_info("soc:%d, raw_soc:%d, c:%d, s:%d\n",
 			fg->param.batt_soc, fg->param.batt_raw_soc,
 			fg->param.batt_ma, fg->charge_status);
 
@@ -7410,7 +7405,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	struct fg_dev *fg;
 	struct power_supply_config fg_psy_cfg = {};
 	int rc, msoc, volt_uv, batt_temp;
-	bool initial_measurements_valid;
 
 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
@@ -7641,7 +7635,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	if (!rc)
 		rc = fg_gen4_get_battery_temp(fg, &batt_temp);
 
-	initial_measurements_valid = !rc;
 	if (!rc)
 		rc = fg_gen4_get_batt_id(chip);
 
@@ -7679,8 +7672,7 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	 * improve user experience when device is shutdown in cold then
 	 * try to power on in normal temperature room.
 	 */
-	if (initial_measurements_valid &&
-			(volt_uv >= VBAT_RESTART_FG_EMPTY_UV)
+	if ((volt_uv >= VBAT_RESTART_FG_EMPTY_UV)
 			&& (msoc == 0) && (batt_temp >= TEMP_THR_RESTART_FG))
 		schedule_delayed_work(&fg->empty_restart_fg_work,
 				msecs_to_jiffies(RESTART_FG_START_WORK_MS));

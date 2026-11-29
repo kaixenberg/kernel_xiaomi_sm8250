@@ -235,6 +235,7 @@ void mius_set_calibration_data(uint8_t *calib_data, size_t size)
 	memcpy((u8 *)calibration_obj->buffer, calib_data, size);
 }
 
+
 static const size_t NUM_SHARED_RW_OBJS =
 	sizeof(shared_data_blocks) / sizeof(struct mius_shared_data_block);
 

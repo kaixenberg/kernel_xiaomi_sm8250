@@ -70,7 +70,6 @@ void afe_exit(void);
 void adm_exit(void);
 void adsp_err_exit(void);
 void elliptic_driver_exit(void);
-
 #if IS_ENABLED(CONFIG_WCD9XXX_CODEC_CORE)
 int audio_slimslave_init(void);
 void audio_slimslave_exit(void);

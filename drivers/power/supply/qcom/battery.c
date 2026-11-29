@@ -107,7 +107,7 @@ struct pl_data {
 	u32			float_voltage_uv;
 };
 
-static struct pl_data *the_chip;
+struct pl_data *the_chip;
 
 enum print_reason {
 	PR_PARALLEL	= BIT(0),
@@ -567,7 +567,7 @@ static ssize_t restrict_cur_store(struct class *c, struct class_attribute *attr,
 			qcom_batt_class);
 	unsigned long val;
 
-	if (kstrtoul(ubuf, 10, &val) || val > INT_MAX)
+	if (kstrtoul(ubuf, 10, &val))
 		return -EINVAL;
 
 	chip->restricted_current = val;

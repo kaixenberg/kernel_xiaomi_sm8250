@@ -95,13 +95,16 @@ static int ktz8866_writes(struct ktz8866 *bd, u8 reg, u8 data)
 
 static int pwm_to_51(int pwm)
 {
-    int i;
-    for(i=0;i<6;i++) {
-	if (pwm == pwm_map[i].pwm)
-            break;
-    }
+	size_t i;
+	for (i = 0; i < ARRAY_SIZE(pwm_map); i++) {
+		if (pwm == pwm_map[i].pwm)
+			break;
+	}
 
-    return pwm_map[i].bl_value;
+	if (i == ARRAY_SIZE(pwm_map))
+		return -EINVAL;
+
+	return pwm_map[i].bl_value;
 }
 
 static int ktz8866_case1_test(int pwm, char *result, size_t result_size)
@@ -112,8 +115,10 @@ static int ktz8866_case1_test(int pwm, char *result, size_t result_size)
     u16 pwm_digital_value_a;
     u16 pwm_digital_value_b;
 
-    bl = pwm_to_51(pwm);
-    mi_mipi_dsi_dcs_set_pwm_value(bl);
+	bl = pwm_to_51(pwm);
+	if (bl < 0)
+		return bl;
+	mi_mipi_dsi_dcs_set_pwm_value(bl);
 
     mdelay(500);
     ktz8866_reads(bd_a, 0x12, &pwm_reg_a.lbyte);
@@ -143,8 +148,10 @@ static int ktz8866_case2_test(int pwm, char *result, size_t result_size)
     u64 diff_a;
     u64 diff_b;
 
-    bl = pwm_to_51(pwm);
-    mi_mipi_dsi_dcs_set_pwm_value(bl);
+	bl = pwm_to_51(pwm);
+	if (bl < 0)
+		return bl;
+	mi_mipi_dsi_dcs_set_pwm_value(bl);
 
     mdelay(128);
 
@@ -167,19 +174,7 @@ static int ktz8866_case2_test(int pwm, char *result, size_t result_size)
 
 static ssize_t bl_selftest_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 {
-    int cnt = strlen(gresult);
-
-    if (*pos != 0)
-        return 0;
-
-    if (copy_to_user(buf, gresult, cnt)) {
-        printk("Failed to copy data to user space\n");
-        return 0;
-    }
-
-    *pos += cnt;
-
-    return cnt;
+	return simple_read_from_buffer(buf, count, pos, gresult, strlen(gresult));
 }
 
 static ssize_t bl_selftest_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
@@ -191,10 +186,10 @@ static ssize_t bl_selftest_write(struct file *file, const char __user *buf, size
 	if (count >= sizeof(tmp))
 		return -EINVAL;
 
-    if (copy_from_user(tmp, buf, count)) {
-        printk("Failed to copy data from user space\n");
-        goto out;
-    }
+	if (copy_from_user(tmp, buf, count)) {
+		printk("Failed to copy data from user space\n");
+		return -EFAULT;
+	}
 
 	if (!strncmp(tmp, "case1", 5))
 		caseid = 0;
@@ -206,15 +201,16 @@ static ssize_t bl_selftest_write(struct file *file, const char __user *buf, size
 			return ret;
 		switch (caseid) {
 		case 0:
-			ktz8866_case1_test(pwm_value, gresult, sizeof(gresult));
+			ret = ktz8866_case1_test(pwm_value, gresult, sizeof(gresult));
 			break;
 		case 1:
-			ktz8866_case2_test(pwm_value, gresult, sizeof(gresult));
+			ret = ktz8866_case2_test(pwm_value, gresult, sizeof(gresult));
 			break;
 		}
+		if (ret)
+			return ret;
 	}
 
-out:
 	return count;
 }
 

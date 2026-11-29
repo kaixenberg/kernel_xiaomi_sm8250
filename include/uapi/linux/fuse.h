@@ -180,8 +180,9 @@
 #ifndef _LINUX_FUSE_H
 #define _LINUX_FUSE_H
 
+#ifdef __KERNEL__
 #include <linux/types.h>
-#ifndef __KERNEL__
+#else
 #include <stdint.h>
 #endif
 

@@ -19,6 +19,9 @@
 #define SDE_EXPO_DIM_LAYER_H
 
 #define DIM_THRES_LEVEL 440
+/* Range accepted by the sde_expo.dc_threshold parameter */
+#define DIM_THRES_MIN 16
+#define DIM_THRES_MAX 1023
 #define BACKLIGHT_DIM_SCALE 1
 
 enum {

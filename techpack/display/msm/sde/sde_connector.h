@@ -513,6 +513,11 @@ struct sde_connector {
 	bool allow_bl_update;
 #ifdef CONFIG_MACH_XIAOMI
 	u32 canonical_brightness;
+	pid_t df_tgid;
+	u64 df_start_time;
+	pid_t non_df_tgid;
+	u64 non_df_start_time;
+	bool df_active;
 #endif
 
 	u32 qsync_mode;
@@ -1027,6 +1032,8 @@ void sde_connector_mi_update_dimlayer_state(struct drm_connector *connector,
 void sde_connector_mi_get_current_backlight(struct drm_connector *connector, uint32_t *brightness);
 
 void sde_connector_mi_get_current_alpha(struct drm_connector *connector, uint32_t brightness, uint32_t *alpha);
+
+bool sde_connector_mi_is_local_hbm(struct drm_connector *connector);
 
 void sde_connector_fod_notify(struct drm_connector *connector);
 

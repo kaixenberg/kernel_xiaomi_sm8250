@@ -57,11 +57,11 @@ int cam_soc_util_get_clk_level(struct cam_hw_soc_info *soc_info,
 /**
  * cam_soc_util_get_string_from_level()
  *
- * Description:     Returns the string for a given clk level
+ * @brief:     Returns the string for a given clk level
  *
  * @level:     Clock level
  *
- * Return:    String corresponding to the clk level
+ * @return:    String corresponding to the clk level
  */
 static const char *cam_soc_util_get_string_from_level(
 	enum cam_vote_level level)
@@ -91,12 +91,12 @@ static const char *cam_soc_util_get_string_from_level(
 /**
  * cam_soc_util_get_supported_clk_levels()
  *
- * Description:      Returns the string of all the supported clk levels for
+ * @brief:      Returns the string of all the supported clk levels for
  *              the given device
  *
  * @soc_info:   Device soc information
  *
- * Return:     String containing all supported clk levels
+ * @return:     String containing all supported clk levels
  */
 static const char *cam_soc_util_get_supported_clk_levels(
 	struct cam_hw_soc_info *soc_info)
@@ -175,11 +175,11 @@ DEFINE_SIMPLE_ATTRIBUTE(cam_soc_util_clk_lvl_control,
 /**
  * cam_soc_util_create_clk_lvl_debugfs()
  *
- * Description:      Creates debugfs files to view/control device clk rates
+ * @brief:      Creates debugfs files to view/control device clk rates
  *
  * @soc_info:   Device soc information
  *
- * Return:     Success or failure
+ * @return:     Success or failure
  */
 static int cam_soc_util_create_clk_lvl_debugfs(
 	struct cam_hw_soc_info *soc_info)
@@ -231,7 +231,7 @@ err:
 /**
  * cam_soc_util_remove_clk_lvl_debugfs()
  *
- * Description:      Removes the debugfs files used to view/control
+ * @brief:      Removes the debugfs files used to view/control
  *              device clk rates
  *
  * @soc_info:   Device soc information
@@ -277,15 +277,15 @@ int cam_soc_util_get_level_from_string(const char *string,
 /**
  * cam_soc_util_get_clk_level_to_apply()
  *
- * Description:              Get the clock level to apply. If the requested level
+ * @brief:              Get the clock level to apply. If the requested level
  *                      is not valid, bump the level to next available valid
  *                      level. If no higher level found, return failure.
  *
  * @soc_info:           Device soc struct to be populated
  * @req_level:          Requested level
- * @apply_level:        Level to apply
+ * @apply_level         Level to apply
  *
- * Return:             success or failure
+ * @return:             success or failure
  */
 static int cam_soc_util_get_clk_level_to_apply(
 	struct cam_hw_soc_info *soc_info, enum cam_vote_level req_level,
@@ -371,13 +371,13 @@ long cam_soc_util_get_clk_round_rate(struct cam_hw_soc_info *soc_info,
 /**
  * cam_soc_util_set_clk_rate()
  *
- * Description:          Sets the given rate for the clk requested for
+ * @brief:          Sets the given rate for the clk requested for
  *
  * @clk:            Clock structure information for which rate is to be set
  * @clk_name:       Name of the clock for which rate is being set
- * @clk_rate:       Clock rate to be set
+ * @clk_rate        Clock rate to be set
  *
- * Return:         Success or failure
+ * @return:         Success or failure
  */
 static int cam_soc_util_set_clk_rate(struct clk *clk, const char *clk_name,
 	int64_t clk_rate)
@@ -629,13 +629,13 @@ int cam_soc_util_clk_disable(struct clk *clk, const char *clk_name)
 /**
  * cam_soc_util_clk_enable_default()
  *
- * Description:              This function enables the default clocks present
+ * @brief:              This function enables the default clocks present
  *                      in soc_info
  *
  * @soc_info:           Device soc struct to be populated
  * @clk_level:          Clk level to apply while enabling
  *
- * Return:             success or failure
+ * @return:             success or failure
  */
 int cam_soc_util_clk_enable_default(struct cam_hw_soc_info *soc_info,
 	enum cam_vote_level clk_level)
@@ -690,12 +690,12 @@ clk_disable:
 /**
  * cam_soc_util_clk_disable_default()
  *
- * Description:              This function disables the default clocks present
+ * @brief:              This function disables the default clocks present
  *                      in soc_info
  *
  * @soc_info:           device soc struct to be populated
  *
- * Return:             success or failure
+ * @return:             success or failure
  */
 void cam_soc_util_clk_disable_default(struct cam_hw_soc_info *soc_info)
 {
@@ -714,12 +714,12 @@ void cam_soc_util_clk_disable_default(struct cam_hw_soc_info *soc_info)
 /**
  * cam_soc_util_get_dt_clk_info()
  *
- * Description:              Parse the DT and populate the Clock properties
+ * @brief:              Parse the DT and populate the Clock properties
  *
  * @soc_info:           device soc struct to be populated
  * @src_clk_str         name of src clock that has rate control
  *
- * Return:             success or failure
+ * @return:             success or failure
  */
 static int cam_soc_util_get_dt_clk_info(struct cam_hw_soc_info *soc_info)
 {
@@ -1335,13 +1335,13 @@ int cam_soc_util_get_dt_properties(struct cam_hw_soc_info *soc_info)
 /**
  * cam_soc_util_get_regulator()
  *
- * Description:              Get regulator resource named vdd
+ * @brief:              Get regulator resource named vdd
  *
  * @dev:                Device associated with regulator
  * @reg:                Return pointer to be filled with regulator on success
  * @rgltr_name:         Name of regulator to get
  *
- * Return:             0 for Success, negative value for failure
+ * @return:             0 for Success, negative value for failure
  */
 static int cam_soc_util_get_regulator(struct device *dev,
 	struct regulator **reg, const char *rgltr_name)

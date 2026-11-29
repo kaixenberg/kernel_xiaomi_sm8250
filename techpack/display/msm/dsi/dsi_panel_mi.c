@@ -868,9 +868,16 @@ skip_dimlayer_parse:
 	mi_cfg->panel_dead_flag = false;
 	mi_cfg->tddi_doubleclick_flag = false;
 
-	mi_cfg->dither_enabled = false;
+	/*
+	 * MIUI turns dither on at boot through disp_param; AOSP ROMs never do.
+	 * Without it, the DC dimming layer cuts dark content down to a few
+	 * dozen levels per channel and gradients posterize. DISPPARAM_DITHER_OFF
+	 * still turns it off.
+	 */
+	mi_cfg->dither_enabled = true;
 	mi_cfg->local_hbm_cur_status = false;
 	mi_cfg->fod_lhbm_low_brightness_enabled = false;
+	mi_cfg->fod_lhbm_low_brightness_allow = true;
 	mi_cfg->fp_status = 0;
 	mi_cfg->dim_fp_dbv_max_in_hbm_flag = false;
 

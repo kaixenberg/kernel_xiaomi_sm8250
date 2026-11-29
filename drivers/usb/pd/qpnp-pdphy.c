@@ -246,7 +246,7 @@ put_pdphy_vdd_lpm:
 	return ret;
 }
 
-static void pdphy_enable_irq(struct usb_pdphy *pdphy, bool enable)
+void pdphy_enable_irq(struct usb_pdphy *pdphy, bool enable)
 {
 	if (enable) {
 		enable_irq(pdphy->sig_tx_irq);

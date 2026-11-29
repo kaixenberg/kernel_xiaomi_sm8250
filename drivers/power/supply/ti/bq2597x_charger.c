@@ -1050,9 +1050,9 @@ static int bq2597x_set_adc_average(struct bq2597x *bq, bool avg)
 
 	val <<= BQ2597X_ADC_AVG_SHIFT;
 
-	ret = bq2597x_update_bits(bq, BQ2597X_REG_14, BQ2597X_ADC_AVG_MASK,
-				  val);
-	return ret;
+	ret = bq2597x_update_bits(bq, BQ2597X_REG_14,
+				BQ2597X_ADC_AVG_MASK, val);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(bq2597x_set_adc_average);
 
@@ -1113,7 +1113,7 @@ static int bq2597x_get_adc_data(struct bq2597x *bq, int channel,  int *result)
 		*result = t;
 		/* vbat need calibration read by NU2105 */
 		if (channel == ADC_VBAT) {
-			*result = (int)(((s64)t * 1001803LL) / 1000000LL);
+			*result = (int)div_s64((s64)t * 1001803LL, 1000000LL);
 		}
 	} else {
 		ret = bq2597x_read_word(bq, ADC_REG_BASE + (channel << 1), &val);
@@ -1125,7 +1125,7 @@ static int bq2597x_get_adc_data(struct bq2597x *bq, int channel,  int *result)
 		*result = t;
 
 		if (bq->chip_vendor == SC8551) {
-			*result = (int)((s64)t * sc8551_adc_lsb[channel]);
+			*result = (int)div_s64((s64)t * sc8551_adc_lsb[channel], BQ2597X_ADC_SCALE);
 		}
 	}
 
@@ -2228,9 +2228,8 @@ static int bq2597x_psy_register(struct bq2597x *bq)
 	bq->fc2_psy = devm_power_supply_register(bq->dev,
 			&bq->psy_desc, &bq->psy_cfg);
 	if (IS_ERR(bq->fc2_psy)) {
-		ret = PTR_ERR(bq->fc2_psy);
 		bq_err("failed to register fc2_psy:%d\n", ret);
-		return ret;
+		return PTR_ERR(bq->fc2_psy);
 	}
 
 	bq_info("%s power supply register successfully\n", bq->psy_desc.name);
@@ -2344,6 +2343,7 @@ static void bq2597x_check_fault_status(struct bq2597x *bq)
 	int ret;
 	u8 flag = 0;
 	u8 stat = 0;
+	bool changed = false;
 
 	mutex_lock(&bq->data_lock);
 
@@ -2356,6 +2356,7 @@ static void bq2597x_check_fault_status(struct bq2597x *bq)
 		bq_err("FAULT_FLAG = 0x%02X\n", flag);
 
 	if (!ret && flag != bq->prev_fault) {
+		changed = true;
 		bq->prev_fault = flag;
 		bq->bat_ovp_fault = !!(flag & BAT_OVP_FAULT);
 		bq->bat_ocp_fault = !!(flag & BAT_OCP_FAULT);

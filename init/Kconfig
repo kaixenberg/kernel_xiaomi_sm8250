@@ -1148,6 +1148,11 @@ config SOCK_CGROUP_DATA
 
 endif # CGROUPS
 
+config PERF_CRITICAL_RT_TASK
+	bool "enable set rt binder thread" if EXPERT
+	help
+	  speedui feature set BlastBufferQueue binder thread FIFO.
+
 menuconfig NAMESPACES
 	bool "Namespaces support" if EXPERT
 	depends on MULTIUSER
@@ -1609,6 +1614,10 @@ config ELF_CORE
 	help
 	  Enable support for generating core dumps. Disabling saves about 4k.
 
+config SF_BINDER
+	bool "surfaceflinger binder thread" if EXPERT
+	help
+	  Xiaomi restore surfaceflinger binder prio FIFO
 
 config PCSPKR_PLATFORM
 	bool "Enable PC-Speaker support" if EXPERT

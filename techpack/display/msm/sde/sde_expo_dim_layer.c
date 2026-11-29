@@ -19,6 +19,9 @@
 #include "sde_crtc.h"
 #include "sde_expo_dim_layer.h"
 
+#include <linux/kernel.h>
+#include <linux/moduleparam.h>
+
 static int interpolate(int x, int xa, int xb, int ya, int yb)
 {
 	int bf, factor, plus;
@@ -78,9 +81,40 @@ static void set_dim_layer_exposure(uint16_t brightness,
 			(uint64_t)brightness_to_alpha(brightness));
 }
 
+/*
+ * Backlight level the panel is held at while the dim layer takes over.
+ * A lower value leaves more of each color channel's levels intact under
+ * the layer (less banding), but brightness below it goes back to PWM.
+ * Takes effect on the next backlight change.
+ */
+static unsigned int dc_threshold = DIM_THRES_LEVEL;
+
+static int dc_threshold_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int v;
+	int rc = kstrtouint(val, 0, &v);
+
+	if (rc)
+		return rc;
+	if (v < DIM_THRES_MIN || v > DIM_THRES_MAX)
+		return -EINVAL;
+	WRITE_ONCE(dc_threshold, v);
+	return 0;
+}
+
+static const struct kernel_param_ops dc_threshold_ops = {
+	.set = dc_threshold_set,
+	.get = param_get_uint,
+};
+
+#undef MODULE_PARAM_PREFIX
+#define MODULE_PARAM_PREFIX "sde_expo."
+module_param_cb(dc_threshold, &dc_threshold_ops, &dc_threshold, 0644);
+
 uint32_t expo_map_dim_level(uint32_t level, struct dsi_display *display)
 {
-	uint16_t dim_brightness;
+	uint32_t thres = READ_ONCE(dc_threshold);
+	uint32_t dim_brightness;
 
 	/* Off stays off: never light the panel up to the threshold */
 	if (!level) {
@@ -88,9 +122,12 @@ uint32_t expo_map_dim_level(uint32_t level, struct dsi_display *display)
 		return 0;
 	}
 
-	dim_brightness = min_t(uint32_t, level / BACKLIGHT_DIM_SCALE, U16_MAX);
+	/* The alpha table is laid out for DIM_THRES_LEVEL; rescale to it */
+	dim_brightness = min_t(uint32_t, level / BACKLIGHT_DIM_SCALE, thres);
+	dim_brightness = DIV_ROUND_CLOSEST(dim_brightness * DIM_THRES_LEVEL,
+					   thres);
 	set_dim_layer_exposure(dim_brightness, display);
 
 	/* Below the threshold the panel stays at it; the layer dims instead */
-	return max_t(uint32_t, level, DIM_THRES_LEVEL);
+	return max_t(uint32_t, level, thres);
 }

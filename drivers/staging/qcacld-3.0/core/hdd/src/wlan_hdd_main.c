@@ -15696,7 +15696,6 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 		ret = count;
 	}
 	hdd_info("Wifi Turning On from UI\n");
-	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 
 	hdd_info("is_driver_loaded %d is_driver_recovering %d",
 		 cds_is_driver_loaded(), cds_is_driver_recovering());
@@ -15709,8 +15708,13 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 			ret = -EINVAL;
 			goto unlock;
 		}
+		if (wlan_start_ret_val) {
+			ret = wlan_start_ret_val;
+			goto unlock;
+		}
 	}
 
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	/* Synchronize wifi on with the idle shutdown work. */
 	if (hdd_ctx)
 		hdd_psoc_idle_timer_stop(hdd_ctx);

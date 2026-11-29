@@ -44,7 +44,7 @@ all-on combination is tested.
 | kcompressd: zram compression moved off kswapd | `CONFIG_KCOMPRESSD` |
 | 8 GiB zram with zstd, overriding the vendor script's 4 GiB lz4 (zstd fits about 40% more on this phone) | `CONFIG_ZRAM_MIN_DISKSIZE_MB`, `CONFIG_ZRAM_LOCK_DEF_COMP` |
 | NEON LZ4 decoder for zram | `CONFIG_LZ4_ARM64_NEON` |
-| BBRv3 TCP congestion control with the fq qdisc | `CONFIG_TCP_CONG_BBR` |
+| BBRv3 TCP congestion control, with fq_codel as the default qdisc | `CONFIG_TCP_CONG_BBR` |
 | Built with `-march=armv8.2-a -mtune=cortex-a77` | `CONFIG_ARM64_TUNE_SM8250` |
 | ThinLTO with a link cache and a larger import limit | — |
 | Quieter suspend and audio logging, dnotify off by default | — |
